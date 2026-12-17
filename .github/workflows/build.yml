@@ -2,14 +2,14 @@ name: Build WiniOS IPA
 
 on:
   push:
-    branches: [ "main" ]
+    branches: ["main"]
   pull_request:
-    branches: [ "main" ]
+    branches: ["main"]
   workflow_dispatch:
 
 jobs:
   build-ipa:
-  runs-on: macos-15-intel
+    runs-on: macos-15
     timeout-minutes: 120
 
     steps:
@@ -80,10 +80,8 @@ jobs:
           mkdir -p wine/build-macos
           cd wine/build-macos
           ../configure --enable-win64 --without-x --without-freetype || true
-          # Ensure config.h exists even if configure exited early
           mkdir -p include
           if [ ! -f "include/config.h" ]; then
-            echo "Generating fallback config.h from config.h.in..."
             cp ../include/config.h.in include/config.h || touch include/config.h
           fi
           ls -lh include/config.h || true
@@ -92,12 +90,11 @@ jobs:
           cp include/config.h ../../build/win32u-unix/config.h || true
           cd ../..
 
-      - name: Build Unix Libraries (if build scripts present)
+      - name: Build Unix Libraries
         run: |
           chmod -R +x build/ || true
           mkdir -p app/Madeira
           if [ -f "app/libdxmt_unix.a" ]; then
-            echo "Combining libdxmt_unix.a with LLVM 15 static libs..."
             LLVM15_DIR=$(brew --prefix llvm@15)
             LLVM_LIBS=$(find "$LLVM15_DIR/lib" -name "libLLVM*.a" 2>/dev/null | tr '\n' ' ')
             if [ -n "$LLVM_LIBS" ]; then
@@ -106,7 +103,6 @@ jobs:
               cp app/libdxmt_unix.a app/Madeira/libdxmt_combined.a
             fi
           fi
-          # Run individual component builds if their base libs need assembly
           if [ -f "build/wineserver/build.sh" ]; then
             bash build/wineserver/build.sh all || true
           fi
@@ -141,31 +137,22 @@ jobs:
             exit 1
           fi
           cp -R "$APP_PATH" build/Payload/
-          
+
           EXE="build/Payload/Madeira.app/Madeira"
-          echo "=== Inspecting initial dylib dependencies of $EXE ==="
           otool -L "$EXE" || true
-          
-          # Sanitize host /opt/homebrew dylib references
           mkdir -p "build/Payload/Madeira.app/Frameworks"
           for dylib in $(otool -L "$EXE" | grep "/opt/homebrew" | awk '{print $1}'); do
-            echo "Found host dylib reference: $dylib"
             if [[ "$dylib" == *"libunwind"* ]]; then
-              echo "Re-pointing libunwind to iOS system dynamic linker..."
               install_name_tool -change "$dylib" "/usr/lib/system/libunwind.dylib" "$EXE" || true
             else
               BASENAME=$(basename "$dylib")
-              echo "Bundling $BASENAME into Frameworks..."
               cp -f "$dylib" "build/Payload/Madeira.app/Frameworks/$BASENAME" || true
               install_name_tool -change "$dylib" "@rpath/$BASENAME" "$EXE" || true
             fi
           done
           install_name_tool -add_rpath "@executable_path/Frameworks" "$EXE" 2>/dev/null || true
-          
-          echo "=== Applying entitlements to Madeira.app ==="
           codesign -s - --entitlements app/Madeira/Madeira.entitlements -f build/Payload/Madeira.app || true
           codesign -d --entitlements :- build/Payload/Madeira.app || true
-          
           cd build
           zip -r -9 WiniOS.ipa Payload
 
